@@ -2,9 +2,9 @@
   "name": "unframing",
   "version": "1.0.0",
   "description": "A collaborative real-time drawing canvas",
-  "main": "server.js",
+  "main": "src/server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node src/server.js"
   },
   "dependencies": {
     "canvas": "^2.11.2",
