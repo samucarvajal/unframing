@@ -1,6 +1,6 @@
 const { createCanvas } = require('canvas');
 const cloudinary = require('../config/cloudinary');
-const { CANVAS_WIDTH, CANVAS_HEIGHT, BACKGROUND_COLOUR, LINE_WIDTH } = require('../config/canvas');
+const { CANVAS_WIDTH, CANVAS_HEIGHT, BACKGROUND_COLOUR, LINE_WIDTH, PALETTE } = require('../config/canvas');
 
 const CLOUDINARY_FOLDER = 'unframing';
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -12,6 +12,10 @@ const PREVIEW_HEIGHT = 1260;
 // Previews are shown small (about 550px wide in a LinkedIn feed), where a
 // 3px line would shrink to half a pixel, so draw lines thicker there
 const PREVIEW_LINE_SCALE = 2;
+// The colour palette is drawn in the preview's corner, at this many image
+// pixels per CSS pixel of the real toolbar. True scale would be about 0.7,
+// too small to make out in a feed.
+const PREVIEW_PALETTE_SCALE = 2;
 
 /**
  * Retry an async operation with exponential backoff and jitter.
@@ -69,10 +73,74 @@ function renderToPng(history) {
     return canvas.toBuffer('image/png');
 }
 
+/** Path a rounded rectangle (node-canvas has no roundRect). */
+function roundedRect(ctx, x, y, width, height, radius) {
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + width, y, x + width, y + height, radius);
+    ctx.arcTo(x + width, y + height, x, y + height, radius);
+    ctx.arcTo(x, y + height, x, y, radius);
+    ctx.arcTo(x, y, x + width, y, radius);
+    ctx.closePath();
+}
+
+/**
+ * Draw the colour palette as it looks in the app (see #colors and
+ * .color-dot in public/styles.css): a translucent white pill in the
+ * bottom-right corner, seven dots with white borders, the first selected.
+ * Sizes are the CSS ones multiplied by `scale`.
+ */
+function drawPalette(ctx, width, height, scale) {
+    const dot = 16 * scale;       // colour swatch
+    const border = 2 * scale;     // white border around each dot
+    const gap = 10 * scale;
+    const padding = 10 * scale;
+    const margin = 20 * scale;    // distance from the corner
+    const outer = dot + 2 * border;
+
+    const pillWidth = PALETTE.length * outer + (PALETTE.length - 1) * gap + 2 * padding;
+    const pillHeight = outer + 2 * padding;
+    const pillX = width - margin - pillWidth;
+    const pillY = height - margin - pillHeight;
+
+    ctx.save();
+    roundedRect(ctx, pillX, pillY, pillWidth, pillHeight, pillHeight / 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+    ctx.fill();
+
+    PALETTE.forEach((colour, i) => {
+        const cx = pillX + padding + i * (outer + gap) + outer / 2;
+        const cy = pillY + padding + outer / 2;
+
+        if (i === 0) {
+            // Selected: a grey ring just outside the white border
+            ctx.beginPath();
+            ctx.arc(cx, cy, outer / 2 + 2 * scale, 0, Math.PI * 2);
+            ctx.fillStyle = '#c9c9c9';
+            ctx.fill();
+        } else {
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.15)';
+            ctx.shadowBlur = 3 * scale;
+        }
+        ctx.beginPath();
+        ctx.arc(cx, cy, outer / 2, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, dot / 2, 0, Math.PI * 2);
+        ctx.fillStyle = colour;
+        ctx.fill();
+    });
+    ctx.restore();
+}
+
 /**
  * Render the segment list as a social-media preview image: the whole canvas,
  * scaled to fit and centred. The canvas is 1.6:1 and the preview 1.91:1, so
  * there's a margin either side, filled with the same background colour.
+ * The colour palette sits in the bottom-right corner, as it does in the app.
  */
 function renderPreviewJpeg(history) {
     const canvas = createCanvas(PREVIEW_WIDTH, PREVIEW_HEIGHT);
@@ -82,9 +150,13 @@ function renderPreviewJpeg(history) {
     ctx.fillRect(0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
 
     const scale = Math.min(PREVIEW_WIDTH / CANVAS_WIDTH, PREVIEW_HEIGHT / CANVAS_HEIGHT);
+    ctx.save();
     ctx.translate((PREVIEW_WIDTH - CANVAS_WIDTH * scale) / 2, (PREVIEW_HEIGHT - CANVAS_HEIGHT * scale) / 2);
     ctx.scale(scale, scale);
     drawHistory(ctx, history, LINE_WIDTH * PREVIEW_LINE_SCALE);
+    ctx.restore();
+
+    drawPalette(ctx, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_PALETTE_SCALE);
 
     // JPEG rather than PNG: a busy canvas as PNG can pass LinkedIn's 5 MB limit
     return canvas.toBuffer('image/jpeg', { quality: 0.9 });
