@@ -57,27 +57,20 @@ setInterval(() => {
     }
 }, 60_000).unref();
 
-// Log how the forwarding header looks for the first few connections after
-// each start, so it's easy to confirm in the logs that the last entry is the
-// visitor's public address rather than an internal hop
-let forwardingLogged = 0;
-const FORWARDING_LOG_LIMIT = 3;
-
 /**
- * The client's address. Proxies such as Railway's append the address they
- * received the request from to X-Forwarded-For, so the last entry is the one
- * to trust; anything before it was supplied by the client and can be forged
- * to dodge the per-address limits.
+ * The client's address. Railway passes requests through two proxies: the
+ * first appends the visitor's address to X-Forwarded-For, the second
+ * appends the first proxy's own address. So the visitor is the second entry
+ * from the end, e.g. "<visitor>, <railway edge>". Anything before that was
+ * supplied by the client and can be forged to dodge the per-address limits.
  */
+const TRUSTED_PROXY_HOPS = 1; // entries after the visitor's, added by Railway
+
 function clientIp(socket) {
     const forwarded = socket.handshake.headers['x-forwarded-for'];
-    if (forwardingLogged < FORWARDING_LOG_LIMIT) {
-        forwardingLogged += 1;
-        console.log(`Forwarding check ${forwardingLogged}/${FORWARDING_LOG_LIMIT}: x-forwarded-for="${forwarded ?? ''}" socket=${socket.handshake.address}`);
-    }
     if (typeof forwarded === 'string' && forwarded.length > 0) {
         const hops = forwarded.split(',').map((hop) => hop.trim()).filter(Boolean);
-        if (hops.length > 0) return hops[hops.length - 1];
+        if (hops.length > 0) return hops[Math.max(0, hops.length - 1 - TRUSTED_PROXY_HOPS)];
     }
     return socket.handshake.address;
 }
