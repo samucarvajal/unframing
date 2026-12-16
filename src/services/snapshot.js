@@ -5,6 +5,14 @@ const { CANVAS_WIDTH, CANVAS_HEIGHT, BACKGROUND_COLOUR, LINE_WIDTH } = require('
 const CLOUDINARY_FOLDER = 'unframing';
 const UPLOAD_TIMEOUT_MS = 120_000;
 
+// Social-media preview size: the 1.91:1 shape LinkedIn, Facebook and X use,
+// at twice their 1200x630 minimum so lines stay crisp
+const PREVIEW_WIDTH = 2400;
+const PREVIEW_HEIGHT = 1260;
+// Previews are shown small (about 550px wide in a LinkedIn feed), where a
+// 3px line would shrink to half a pixel, so draw lines thicker there
+const PREVIEW_LINE_SCALE = 2;
+
 /**
  * Retry an async operation with exponential backoff and jitter.
  */
@@ -27,15 +35,9 @@ async function withRetry(operation, { maxRetries = 3, initialDelay = 1000 } = {}
     throw lastError;
 }
 
-/** Render the segment list to a PNG buffer. */
-function renderToPng(history) {
-    const canvas = createCanvas(CANVAS_WIDTH, CANVAS_HEIGHT);
-    const ctx = canvas.getContext('2d');
-
-    ctx.fillStyle = BACKGROUND_COLOUR;
-    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-
-    ctx.lineWidth = LINE_WIDTH;
+/** Draw the segment list onto a context in canvas coordinates. */
+function drawHistory(ctx, history, lineWidth = LINE_WIDTH) {
+    ctx.lineWidth = lineWidth;
     ctx.lineCap = 'round';
 
     for (const segment of history) {
@@ -43,7 +45,7 @@ function renderToPng(history) {
         ctx.beginPath();
         if (segment.x0 === segment.x1 && segment.y0 === segment.y1) {
             // A tap: drawn as a filled circle, exactly as the clients do
-            ctx.arc(segment.x0, segment.y0, LINE_WIDTH / 2, 0, Math.PI * 2);
+            ctx.arc(segment.x0, segment.y0, lineWidth / 2, 0, Math.PI * 2);
             ctx.fillStyle = segment.color;
             ctx.fill();
         } else {
@@ -53,8 +55,39 @@ function renderToPng(history) {
             ctx.stroke();
         }
     }
+}
+
+/** Render the segment list to a full-size PNG buffer. */
+function renderToPng(history) {
+    const canvas = createCanvas(CANVAS_WIDTH, CANVAS_HEIGHT);
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = BACKGROUND_COLOUR;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    drawHistory(ctx, history);
 
     return canvas.toBuffer('image/png');
+}
+
+/**
+ * Render the segment list as a social-media preview image: the whole canvas,
+ * scaled to fit and centred. The canvas is 1.6:1 and the preview 1.91:1, so
+ * there's a margin either side, filled with the same background colour.
+ */
+function renderPreviewJpeg(history) {
+    const canvas = createCanvas(PREVIEW_WIDTH, PREVIEW_HEIGHT);
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = BACKGROUND_COLOUR;
+    ctx.fillRect(0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
+
+    const scale = Math.min(PREVIEW_WIDTH / CANVAS_WIDTH, PREVIEW_HEIGHT / CANVAS_HEIGHT);
+    ctx.translate((PREVIEW_WIDTH - CANVAS_WIDTH * scale) / 2, (PREVIEW_HEIGHT - CANVAS_HEIGHT * scale) / 2);
+    ctx.scale(scale, scale);
+    drawHistory(ctx, history, LINE_WIDTH * PREVIEW_LINE_SCALE);
+
+    // JPEG rather than PNG: a busy canvas as PNG can pass LinkedIn's 5 MB limit
+    return canvas.toBuffer('image/jpeg', { quality: 0.9 });
 }
 
 /** Upload a PNG buffer straight to Cloudinary without touching the disk. */
@@ -117,4 +150,4 @@ const takeSnapshot = async (drawingHistory, io) => {
     }
 };
 
-module.exports = { takeSnapshot };
+module.exports = { takeSnapshot, renderPreviewJpeg };

@@ -7,11 +7,15 @@ const { Server } = require('socket.io');
 
 const DrawingHistory = require('./services/drawingHistory');
 const initializeSocket = require('./services/socket');
-const { takeSnapshot } = require('./services/snapshot');
+const { takeSnapshot, renderPreviewJpeg } = require('./services/snapshot');
 
 const PORT = process.env.PORT || 3000;
 const TIME_ZONE = 'Australia/Sydney';
 const SHUTDOWN_GRACE_MS = 10_000;
+// Re-render the link-preview image at most this often. Rendering a busy
+// canvas takes a moment and blocks the server, so crawlers (or anyone
+// hammering the URL) can't make it happen more than once per interval.
+const PREVIEW_MAX_AGE_S = 300;
 
 // Keep the process alive through non-critical errors, but make sure they're logged
 process.on('uncaughtException', (error) => {
@@ -49,8 +53,32 @@ app.use((req, res, next) => {
     next();
 });
 
+const drawingHistory = new DrawingHistory();
+
 app.get('/health', (req, res) => {
     res.status(200).send('OK');
+});
+
+// Live picture of the canvas for link previews (og:image in index.html)
+let preview = null; // { key, jpeg, renderedAt }
+
+app.get('/og-image.jpg', (req, res) => {
+    const key = `${drawingHistory.epoch}:${drawingHistory.seq}`;
+    const stale = !preview ||
+        (preview.key !== key && Date.now() - preview.renderedAt > PREVIEW_MAX_AGE_S * 1000);
+    if (stale) {
+        preview = { key, jpeg: renderPreviewJpeg(drawingHistory.getFullHistory()), renderedAt: Date.now() };
+    }
+
+    // Unlike the page itself, this can be cached for a while
+    res.removeHeader('Pragma');
+    res.removeHeader('Expires');
+    res.removeHeader('Surrogate-Control');
+    res.set({
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': `public, max-age=${PREVIEW_MAX_AGE_S}`,
+    });
+    res.send(preview.jpeg);
 });
 
 // Resolve relative to this file so the server works from any working directory
@@ -61,7 +89,6 @@ app.use((err, req, res, next) => {
     res.status(500).send('Something went wrong');
 });
 
-const drawingHistory = new DrawingHistory();
 initializeSocket(io, drawingHistory);
 
 // --- Daily snapshot scheduling (midnight, Sydney time) ---------------------
