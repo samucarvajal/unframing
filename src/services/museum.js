@@ -17,9 +17,17 @@ const TITLE_PATTERN = /^Unframing (\d+)$/;
  * with the canvas as the featured image, filed in the category for its month
  * ("Dec 26"; the categories are created by hand in WordPress).
  *
- * Signs in with a WordPress Application Password for a dedicated user. Every
- * canvas has a fixed slug, and publish() checks for it first, so retrying
- * after a failure never creates a duplicate post.
+ * Each post's address is its number: unfram.ing/<category>/unframing-009/
+ * (the category part comes from WordPress's permalink setting).
+ *
+ * Signs in with a WordPress Application Password for a dedicated user.
+ * Retrying never creates a duplicate post:
+ *
+ * - every canvas has a fixed key, and its image is uploaded under that name
+ *   ("canvas-day-2026-12-17.png") and attached to its post, so before doing
+ *   anything publish() checks whether that image already belongs to a post
+ * - the number is chosen once and saved with the queued canvas, so a retry
+ *   reuses it, and a post already at that address counts as done
  */
 function createMuseum({ url, user, appPassword, fetchImpl = fetch }) {
     const enabled = Boolean(url && user && appPassword);
@@ -49,6 +57,22 @@ function createMuseum({ url, user, appPassword, fetchImpl = fetch }) {
     async function findPostBySlug(slug) {
         const { data } = await request('GET', `/posts?slug=${encodeURIComponent(slug)}&status=publish&_fields=id,link,title`);
         return data && data.length > 0 ? data[0] : null;
+    }
+
+    /** The uploaded image with this slug, or null: { id, post } (post is 0 if unattached). */
+    async function findMediaBySlug(slug) {
+        const { data } = await request('GET', `/media?slug=${encodeURIComponent(slug)}&_fields=id,post`);
+        return data && data.length > 0 ? data[0] : null;
+    }
+
+    async function findPost(id) {
+        try {
+            const { data } = await request('GET', `/posts/${id}?_fields=id,link,title,status`);
+            return data && data.status === 'publish' ? data : null;
+        } catch (error) {
+            if (/ 404 /.test(error.message)) return null;
+            throw error;
+        }
     }
 
     /** One more than the highest "Unframing NNN" title so far (001 for the first). */
@@ -85,31 +109,47 @@ function createMuseum({ url, user, appPassword, fetchImpl = fetch }) {
     }
 
     /**
-     * Publish one canvas. `entry` is a queued canvas: { slug, day, mediaId? }.
-     * `loadImage` returns its PNG. `saveProgress` is called once the image is
-     * uploaded, so a retry reuses it instead of uploading it twice.
-     * Returns { title, link }.
+     * Publish one canvas. `entry` is a queued canvas: { key, day, dateGmt,
+     * number?, mediaId? }. `loadImage` returns its PNG. `saveProgress` is
+     * called whenever the entry gains a number or an uploaded image, so a
+     * retry picks up where this left off. Returns { title, link }.
      */
     async function publish(entry, loadImage, saveProgress) {
-        const existing = await findPostBySlug(entry.slug);
-        if (existing) return { title: decodeEntities(existing.title.rendered), link: existing.link, alreadyPosted: true };
+        const mediaSlug = canvasMediaSlug(entry);
 
-        const number = await nextNumber();
-        const title = `Unframing ${String(number).padStart(3, '0')}`;
-
-        if (!entry.mediaId) {
-            entry.mediaId = await uploadImage(await loadImage(), `${entry.slug}.png`, title);
-            await saveProgress();
-        } else {
-            await request('POST', `/media/${entry.mediaId}`, { json: { alt_text: title, title } });
+        // Already posted? Its image is attached to a published post
+        const media = entry.mediaId ? { id: entry.mediaId, post: 0 } : await findMediaBySlug(mediaSlug);
+        if (media && media.post) {
+            const post = await findPost(media.post);
+            if (post) return { title: decodeEntities(post.title.rendered), link: post.link, alreadyPosted: true };
         }
+
+        if (!entry.number) {
+            entry.number = await nextNumber();
+            await saveProgress();
+        }
+        const padded = String(entry.number).padStart(3, '0');
+        const title = `Unframing ${padded}`;
+        const slug = `unframing-${padded}`;
+
+        // Created on an earlier try that stopped before it could finish up
+        const existing = await findPostBySlug(slug);
+        if (existing) return { title, link: existing.link, alreadyPosted: true };
+
+        if (media) {
+            entry.mediaId = media.id;
+            await request('POST', `/media/${media.id}`, { json: { alt_text: title, title } });
+        } else {
+            entry.mediaId = await uploadImage(await loadImage(), `${mediaSlug}.png`, title);
+        }
+        await saveProgress();
 
         const category = await categoryId(categoryName(entry.day));
         const year = entry.day.slice(0, 4);
         const { data } = await request('POST', '/posts', {
             json: {
                 title,
-                slug: entry.slug,
+                slug,
                 status: 'publish',
                 date_gmt: wordpressDate(entry.dateGmt),
                 featured_media: entry.mediaId,
@@ -117,10 +157,19 @@ function createMuseum({ url, user, appPassword, fetchImpl = fetch }) {
                 content: `<!-- wp:paragraph -->\n<p>Unknown artists (${year})<br>Digital media<br>${CANVAS_WIDTH} × ${CANVAS_HEIGHT} px</p>\n<!-- /wp:paragraph -->`,
             },
         });
+
+        // Attach the image to its post: this is what marks the canvas as posted
+        await request('POST', `/media/${entry.mediaId}`, { json: { post: data.id } });
         return { title, link: data.link, categoryMissing: !category ? categoryName(entry.day) : null };
     }
 
     return { enabled, publish, nextNumber };
+}
+
+/** The fixed name a canvas's image is uploaded under, e.g. "canvas-day-2026-12-17". */
+function canvasMediaSlug(entry) {
+    const key = entry.key || entry.slug || `day-${entry.day}`;
+    return `canvas-${String(key).toLowerCase().replace(/^unframing-/, '').replace(/[^a-z0-9-]+/g, '-')}`;
 }
 
 /** The category for a Sydney day "YYYY-MM-DD": "Dec 26" style. */
