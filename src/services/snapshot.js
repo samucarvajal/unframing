@@ -178,48 +178,45 @@ function uploadPng(buffer, publicId) {
     });
 }
 
+/** Upload a canvas image to Cloudinary as a backup copy, retrying briefly. */
+async function backupToCloudinary(png, takenAt = new Date()) {
+    const publicId = `unframing_${takenAt.toISOString().replace(/[:.]/g, '-')}`;
+    const result = await withRetry(() => uploadPng(png, publicId));
+    return result.secure_url;
+}
+
 /**
- * Snapshot the current canvas to Cloudinary and reset it for everyone.
- *
- * The canvas is cleared as soon as we've captured the history, so clients
- * get a prompt reset even if the upload is slow. Returns the uploaded
- * image URL, or null if there was nothing to save or the upload failed.
+ * Every canvas snapshot already in the Cloudinary folder, oldest first:
+ * [{ publicId, url, createdAt }]. Used once, to turn the snapshots saved
+ * before the museum existed into its first posts.
  */
-const takeSnapshot = async (drawingHistory, io) => {
-    console.log('Taking snapshot and resetting canvas...');
+async function listCloudinarySnapshots() {
+    const fetchAll = async (call) => {
+        const all = [];
+        let cursor;
+        do {
+            const page = await call(cursor);
+            all.push(...page.resources);
+            cursor = page.next_cursor;
+        } while (cursor);
+        return all;
+    };
 
-    if (!drawingHistory.hasDrawings()) {
-        console.log('No drawings to snapshot, clearing canvas only');
-        drawingHistory.clear();
-        io.emit('force-clear-canvas', { epoch: drawingHistory.epoch });
-        return null;
+    // Accounts with fixed folders put the folder in the public id; newer
+    // accounts keep it separately as an "asset folder"
+    let resources = await fetchAll((cursor) => cloudinary.api.resources({
+        type: 'upload', resource_type: 'image', prefix: `${CLOUDINARY_FOLDER}/`, max_results: 500, next_cursor: cursor,
+    }));
+    if (resources.length === 0 && typeof cloudinary.api.resources_by_asset_folder === 'function') {
+        resources = await fetchAll((cursor) => cloudinary.api.resources_by_asset_folder(CLOUDINARY_FOLDER, {
+            max_results: 500, next_cursor: cursor,
+        }));
     }
 
-    drawingHistory.isResetting = true;
-    let history;
-    try {
-        history = drawingHistory.getFullHistory();
-        drawingHistory.clear();
-        io.emit('force-clear-canvas', { epoch: drawingHistory.epoch });
-    } finally {
-        // Accept new strokes again as soon as the old ones are captured
-        drawingHistory.isResetting = false;
-    }
+    return resources
+        .filter((r) => /(^|\/)unframing_[^/]*$/.test(r.public_id))
+        .map((r) => ({ publicId: r.public_id, url: r.secure_url, createdAt: r.created_at }))
+        .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+}
 
-    try {
-        const publicId = `unframing_${new Date().toISOString().replace(/[:.]/g, '-')}`;
-        console.log(`Rendering ${history.length} segments to PNG`);
-
-        const png = renderToPng(history);
-        const result = await withRetry(() => uploadPng(png, publicId));
-
-        console.log(`Snapshot uploaded to Cloudinary: ${result.secure_url}`);
-        return result.secure_url;
-    } catch (error) {
-        console.error('Error taking snapshot:', error);
-        io.emit('snapshot-error', { message: 'Failed to save snapshot, but canvas was reset.' });
-        return null;
-    }
-};
-
-module.exports = { takeSnapshot, renderPreviewJpeg };
+module.exports = { renderToPng, renderPreviewJpeg, backupToCloudinary, listCloudinarySnapshots };

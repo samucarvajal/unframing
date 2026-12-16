@@ -23,6 +23,7 @@
 const MAX_SEGMENTS = 4_000_000;
 
 const INITIAL_CAPACITY = 65_536;
+const SAVE_FORMAT_VERSION = 1;
 const DEFAULT_COLOUR = '#1d1d1d';
 
 function newEpoch() {
@@ -31,8 +32,10 @@ function newEpoch() {
 }
 
 class DrawingHistory {
-    constructor() {
+    /** @param {string} day the Sydney day ("YYYY-MM-DD") this canvas belongs to */
+    constructor(day) {
         this.epoch = newEpoch();
+        this.day = day;
         this.isResetting = false;
 
         // colour string -> index, and index -> colour string.
@@ -103,10 +106,70 @@ class DrawingHistory {
         return this.length;
     }
 
-    /** Start a new epoch with an empty canvas. */
-    clear() {
+    /** Start a new epoch with an empty canvas for the given day. */
+    clear(day = this.day) {
         this.allocate(INITIAL_CAPACITY);
         this.epoch = newEpoch();
+        this.day = day;
+    }
+
+    /**
+     * Everything needed to restore this canvas after a restart, as a plain
+     * object that survives JSON. The segment arrays are packed as base64.
+     */
+    toSaved() {
+        const pack = (array) => Buffer.from(array.buffer, array.byteOffset, this.length * array.BYTES_PER_ELEMENT).toString('base64');
+        return {
+            version: SAVE_FORMAT_VERSION,
+            day: this.day,
+            epoch: this.epoch,
+            colours: this.indexToColour,
+            length: this.length,
+            x0: pack(this.x0),
+            y0: pack(this.y0),
+            x1: pack(this.x1),
+            y1: pack(this.y1),
+            colour: pack(this.colour),
+        };
+    }
+
+    /**
+     * Replace this canvas with one saved by toSaved(). Done in place, because
+     * the rest of the server holds on to this object. Throws, leaving the
+     * canvas untouched, if the save is unusable.
+     */
+    restoreFrom(saved) {
+        if (!saved || saved.version !== SAVE_FORMAT_VERSION) throw new Error('unknown save format');
+        const length = Number(saved.length);
+        if (!Number.isInteger(length) || length < 0 || length > MAX_SEGMENTS) throw new Error('bad segment count');
+        if (typeof saved.day !== 'string' || !Array.isArray(saved.colours)) throw new Error('missing day or colours');
+
+        let capacity = INITIAL_CAPACITY;
+        while (capacity < length) capacity = Math.min(MAX_SEGMENTS, capacity * 2);
+        const unpack = (base64, Type) => {
+            const bytes = Buffer.from(base64 || '', 'base64');
+            if (bytes.length !== length * Type.BYTES_PER_ELEMENT) throw new Error('segment data is the wrong size');
+            const target = new Type(capacity);
+            target.set(new Type(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)));
+            return target;
+        };
+        // Unpack everything before changing anything, so a bad save can't leave a half-restored canvas
+        const arrays = {
+            x0: unpack(saved.x0, Int16Array),
+            y0: unpack(saved.y0, Int16Array),
+            x1: unpack(saved.x1, Int16Array),
+            y1: unpack(saved.y1, Int16Array),
+            colour: unpack(saved.colour, Uint8Array),
+        };
+
+        this.colourToIndex = new Map();
+        this.indexToColour = [];
+        for (const colour of saved.colours) this.getColorIndex(colour);
+        Object.assign(this, arrays);
+        this.capacity = capacity;
+        this.length = length;
+        this.epoch = saved.epoch;
+        this.day = saved.day;
     }
 
     expandSegment(i) {
