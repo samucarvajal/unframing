@@ -24,7 +24,7 @@ function createCanvasDay({ history, io, store, museum, persistent, backfill }) {
     let saveChain = Promise.resolve();
     let posting = false;
 
-    const fingerprint = () => `${history.day}:${history.epoch}:${history.seq}:${pending.length}:${pending.map((e) => e.mediaId || '').join(',')}`;
+    const fingerprint = () => `${history.day}:${history.epoch}:${history.seq}:${pending.length}:${pending.map((e) => `${e.number || ''}/${e.mediaId || ''}`).join(',')}`;
 
     /** Write the state; saves are queued so two never overlap. */
     function save() {
@@ -111,7 +111,7 @@ function createCanvasDay({ history, io, store, museum, persistent, backfill }) {
         const png = renderToPng(segments);
         const image = `${day}.png`;
         await store.saveImage(image, png);
-        pending.push({ slug: `unframing-${day}`, day, dateGmt: endOfSydneyDay(day).toISOString(), image });
+        pending.push({ key: `day-${day}`, day, dateGmt: endOfSydneyDay(day).toISOString(), image });
         await save();
 
         backupToCloudinary(png, new Date())
@@ -130,7 +130,7 @@ function createCanvasDay({ history, io, store, museum, persistent, backfill }) {
             const entries = snapshots.map((s) => {
                 const drawnUntil = new Date(new Date(s.createdAt).getTime() - 60_000);
                 const tail = s.publicId.split('/').pop().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-                return { slug: `unframing-archive-${tail}`, day: sydneyDay(drawnUntil), dateGmt: drawnUntil.toISOString(), imageUrl: s.url };
+                return { key: `archive-${tail}`, day: sydneyDay(drawnUntil), dateGmt: drawnUntil.toISOString(), imageUrl: s.url };
             });
             // Numbers follow the order canvases were drawn, so sort everything by date
             pending = [...entries, ...pending].sort((a, b) => new Date(a.dateGmt) - new Date(b.dateGmt));
