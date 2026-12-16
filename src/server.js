@@ -7,11 +7,20 @@ const { Server } = require('socket.io');
 
 const DrawingHistory = require('./services/drawingHistory');
 const initializeSocket = require('./services/socket');
-const { takeSnapshot, renderPreviewJpeg } = require('./services/snapshot');
+const { renderPreviewJpeg } = require('./services/snapshot');
+const CanvasStore = require('./services/canvasStore');
+const createCanvasDay = require('./services/canvasDay');
+const { createMuseum } = require('./services/museum');
+const { formatSydneyTime, sydneyDay, getNextSydneyMidnight } = require('./utils/sydneyTime');
 
 const PORT = process.env.PORT || 3000;
-const TIME_ZONE = 'Australia/Sydney';
 const SHUTDOWN_GRACE_MS = 10_000;
+
+// Where the canvas and the museum queue are kept between restarts. On
+// Railway this is a volume (Railway sets RAILWAY_VOLUME_MOUNT_PATH when one
+// is attached); locally it's ./data.
+const STATE_DIR = process.env.STATE_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(__dirname, '..', 'data');
+const PERSISTENT = Boolean(process.env.STATE_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || !process.env.RAILWAY_ENVIRONMENT);
 // Re-render the link-preview image at most this often. Rendering a busy
 // canvas takes a moment and blocks the server, so crawlers (or anyone
 // hammering the URL) can't make it happen more than once per interval.
@@ -53,7 +62,7 @@ app.use((req, res, next) => {
     next();
 });
 
-const drawingHistory = new DrawingHistory();
+const drawingHistory = new DrawingHistory(sydneyDay());
 
 app.get('/health', (req, res) => {
     res.status(200).send('OK');
@@ -91,49 +100,30 @@ app.use((err, req, res, next) => {
 
 initializeSocket(io, drawingHistory);
 
-// --- Daily snapshot scheduling (midnight, Sydney time) ---------------------
+// --- The canvas's day: restore, midnight, museum ---------------------------
 
-let snapshotTimeout = null;
+const museum = createMuseum({
+    url: process.env.WORDPRESS_URL,
+    user: process.env.WORDPRESS_USER,
+    appPassword: process.env.WORDPRESS_APP_PASSWORD,
+});
+console.log(museum.enabled
+    ? `Museum posting is on (${process.env.WORDPRESS_URL})`
+    : 'Museum posting is off: set WORDPRESS_URL, WORDPRESS_USER and WORDPRESS_APP_PASSWORD to turn it on');
 
-function formatSydneyTime(date = new Date()) {
-    return date.toLocaleString('en-AU', { timeZone: TIME_ZONE, hour12: false });
-}
+const canvasDay = createCanvasDay({
+    history: drawingHistory,
+    io,
+    store: new CanvasStore(STATE_DIR),
+    museum,
+    persistent: PERSISTENT,
+    backfill: process.env.MUSEUM_BACKFILL === 'true',
+});
 
-/** Sydney's UTC offset in minutes at a given instant (handles daylight saving). */
-function sydneyOffsetMinutes(date) {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: TIME_ZONE, timeZoneName: 'longOffset' })
-        .formatToParts(date)
-        .find((p) => p.type === 'timeZoneName').value; // e.g. "GMT+10:00" or "GMT+11:00"
-    const m = parts.match(/GMT([+-])(\d{2}):(\d{2})/);
-    if (!m) return 600; // AEST fallback; should never happen
-    return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3]));
-}
+let midnightTimeout = null;
 
-/** The calendar date (year, month, day) it currently is in Sydney. */
-function sydneyDateParts(date) {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: TIME_ZONE, year: 'numeric', month: 'numeric', day: 'numeric' })
-        .formatToParts(date);
-    const get = (type) => Number(parts.find((p) => p.type === type).value);
-    return { year: get('year'), month: get('month'), day: get('day') };
-}
-
-/**
- * The instant of the next midnight in Sydney. Takes the Sydney calendar
- * date, moves to the following day at 00:00 local, and converts to UTC
- * using the offset in force at that moment, so the day is 23, 24 or 25
- * hours long as daylight saving requires.
- */
-function getNextSydneyMidnight(now = new Date()) {
-    const { year, month, day } = sydneyDateParts(now);
-    const localMidnightAsUtc = Date.UTC(year, month - 1, day + 1, 0, 0, 0, 0);
-    // First guess with the current offset, then correct with the offset at the guess
-    let candidate = new Date(localMidnightAsUtc - sydneyOffsetMinutes(now) * 60_000);
-    candidate = new Date(localMidnightAsUtc - sydneyOffsetMinutes(candidate) * 60_000);
-    return candidate;
-}
-
-function scheduleMidnightSnapshot() {
-    clearTimeout(snapshotTimeout);
+function scheduleMidnight() {
+    clearTimeout(midnightTimeout);
 
     const next = getNextSydneyMidnight();
     const delay = Math.max(1000, next.getTime() - Date.now());
@@ -141,18 +131,21 @@ function scheduleMidnightSnapshot() {
     const minutes = Math.round((delay % 3_600_000) / 60_000);
     console.log(`Next reset at ${formatSydneyTime(next)} Sydney time (in ${hours}h ${minutes}m)`);
 
-    snapshotTimeout = setTimeout(async () => {
-        try {
-            console.log(`Taking scheduled snapshot at ${formatSydneyTime()} Sydney time`);
-            await takeSnapshot(drawingHistory, io);
-        } catch (error) {
-            console.error('Error in scheduled snapshot:', error);
+    midnightTimeout = setTimeout(async () => {
+        // Timers can fire a touch early; only end the day once Sydney's date has changed
+        if (sydneyDay() === canvasDay.status().day) {
+            scheduleMidnight();
+            return;
         }
-        scheduleMidnightSnapshot();
+        try {
+            console.log(`Midnight: ending the day at ${formatSydneyTime()} Sydney time`);
+            await canvasDay.endDay();
+        } catch (error) {
+            console.error('Error ending the day:', error);
+        }
+        scheduleMidnight();
     }, delay);
 }
-
-scheduleMidnightSnapshot();
 
 // --- Startup / shutdown ---------------------------------------------------
 
@@ -163,10 +156,17 @@ http.on('error', (error) => {
     process.exit(1);
 });
 
-http.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server is running on port ${PORT}`);
-    console.log(`Current Sydney time: ${formatSydneyTime()}`);
-});
+// Restore (or roll over) the canvas before accepting anyone, so nobody sees
+// an empty canvas that's about to be replaced
+canvasDay.start()
+    .catch((error) => console.error('Error starting the canvas day:', error))
+    .finally(() => {
+        scheduleMidnight();
+        http.listen(PORT, '0.0.0.0', () => {
+            console.log(`Server is running on port ${PORT}`);
+            console.log(`Current Sydney time: ${formatSydneyTime()}`);
+        });
+    });
 
 let shuttingDown = false;
 
@@ -175,7 +175,7 @@ async function gracefulShutdown(signal) {
     shuttingDown = true;
     console.log(`Received ${signal}, shutting down gracefully...`);
 
-    clearTimeout(snapshotTimeout);
+    clearTimeout(midnightTimeout);
 
     // Don't let a slow snapshot or lingering connection keep the process alive
     const forceExit = setTimeout(() => {
@@ -184,13 +184,10 @@ async function gracefulShutdown(signal) {
     }, SHUTDOWN_GRACE_MS);
     forceExit.unref();
 
-    if (drawingHistory.hasDrawings()) {
-        try {
-            console.log('Taking final snapshot before shutdown...');
-            await takeSnapshot(drawingHistory, io);
-        } catch (error) {
-            console.error('Error taking final snapshot:', error);
-        }
+    try {
+        await canvasDay.shutdown();
+    } catch (error) {
+        console.error('Error saving the canvas on shutdown:', error);
     }
 
     // Closing Socket.IO also closes the underlying HTTP server
