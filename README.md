@@ -3,7 +3,7 @@
 A shared drawing canvas for strangers. Everyone who opens the page draws on the same canvas, live, in seven colours. Every night at midnight (Sydney time) the canvas is saved as an image and wiped clean, ready for a new day.
 
 **Draw:** [draw.unfram.ing](https://draw.unfram.ing)
-**The daily archive:** [unfram.ing](https://unfram.ing) (coming soon)
+**The daily archive:** [unfram.ing](https://unfram.ing), a museum of every finished canvas
 
 ## How it works
 
