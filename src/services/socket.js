@@ -1,4 +1,4 @@
-const { CANVAS_WIDTH, CANVAS_HEIGHT, PALETTE } = require('../config/canvas');
+const { PALETTE } = require('../config/canvas');
 
 // Only the palette's colours are accepted. The client sends them either as
 // hex (the initial colour) or in the rgb(r, g, b) form browsers normalise
@@ -130,8 +130,9 @@ function toPaletteColour(colour) {
 /**
  * Turn an incoming payload into a clean segment, or return null (with a
  * reason) if it can't be salvaged. Only the fields we validated are kept.
+ * Coordinates are clamped to just outside the current canvas size.
  */
-function sanitiseSegment(data) {
+function sanitiseSegment(data, { width, height }) {
     if (!data || typeof data !== 'object') return { error: 'not an object' };
     if (data.type !== 'draw') return { error: `unexpected type ${data.type}` };
 
@@ -143,10 +144,10 @@ function sanitiseSegment(data) {
     return {
         segment: {
             type: 'draw',
-            x0: clamp(data.x0, -MARGIN, CANVAS_WIDTH + MARGIN),
-            y0: clamp(data.y0, -MARGIN, CANVAS_HEIGHT + MARGIN),
-            x1: clamp(data.x1, -MARGIN, CANVAS_WIDTH + MARGIN),
-            y1: clamp(data.y1, -MARGIN, CANVAS_HEIGHT + MARGIN),
+            x0: clamp(data.x0, -MARGIN, width + MARGIN),
+            y0: clamp(data.y0, -MARGIN, height + MARGIN),
+            x1: clamp(data.x1, -MARGIN, width + MARGIN),
+            y1: clamp(data.y1, -MARGIN, height + MARGIN),
             color: colour,
         },
     };
@@ -251,7 +252,7 @@ const initializeSocket = (io, drawingHistory) => {
                 return;
             }
 
-            const { segment, error } = sanitiseSegment(data);
+            const { segment, error } = sanitiseSegment(data, drawingHistory);
 
             if (!segment) {
                 logRejection(socket.id, error, data);

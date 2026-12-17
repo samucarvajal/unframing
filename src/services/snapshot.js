@@ -62,12 +62,12 @@ function drawHistory(ctx, history, lineWidth = LINE_WIDTH) {
 }
 
 /** Render the segment list to a full-size PNG buffer. */
-function renderToPng(history) {
-    const canvas = createCanvas(CANVAS_WIDTH, CANVAS_HEIGHT);
+function renderToPng(history, width = CANVAS_WIDTH, height = CANVAS_HEIGHT) {
+    const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d');
 
     ctx.fillStyle = BACKGROUND_COLOUR;
-    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    ctx.fillRect(0, 0, width, height);
     drawHistory(ctx, history);
 
     return canvas.toBuffer('image/png');
@@ -138,20 +138,20 @@ function drawPalette(ctx, width, height, scale) {
 
 /**
  * Render the segment list as a social-media preview image: the whole canvas,
- * scaled to fit and centred. The canvas is 1.6:1 and the preview 1.91:1, so
- * there's a margin either side, filled with the same background colour.
+ * scaled to fit and centred. The canvas is narrower than the 1.91:1 preview,
+ * so there's a margin either side, filled with the same background colour.
  * The colour palette sits in the bottom-right corner, as it does in the app.
  */
-function renderPreviewJpeg(history) {
+function renderPreviewJpeg(history, width = CANVAS_WIDTH, height = CANVAS_HEIGHT) {
     const canvas = createCanvas(PREVIEW_WIDTH, PREVIEW_HEIGHT);
     const ctx = canvas.getContext('2d');
 
     ctx.fillStyle = BACKGROUND_COLOUR;
     ctx.fillRect(0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
 
-    const scale = Math.min(PREVIEW_WIDTH / CANVAS_WIDTH, PREVIEW_HEIGHT / CANVAS_HEIGHT);
+    const scale = Math.min(PREVIEW_WIDTH / width, PREVIEW_HEIGHT / height);
     ctx.save();
-    ctx.translate((PREVIEW_WIDTH - CANVAS_WIDTH * scale) / 2, (PREVIEW_HEIGHT - CANVAS_HEIGHT * scale) / 2);
+    ctx.translate((PREVIEW_WIDTH - width * scale) / 2, (PREVIEW_HEIGHT - height * scale) / 2);
     ctx.scale(scale, scale);
     drawHistory(ctx, history, LINE_WIDTH * PREVIEW_LINE_SCALE);
     ctx.restore();

@@ -89,6 +89,7 @@ function createCanvasDay({ history, io, store, museum, persistent, backfill }) {
      */
     async function endDay({ postNow = true } = {}) {
         const day = history.day;
+        const { width, height } = history; // the size this day was drawn at
         const today = sydneyDay();
 
         history.isResetting = true;
@@ -96,7 +97,7 @@ function createCanvasDay({ history, io, store, museum, persistent, backfill }) {
         try {
             segments = history.hasDrawings() ? history.getFullHistory() : null;
             history.clear(today);
-            io.emit('force-clear-canvas', { epoch: history.epoch });
+            io.emit('force-clear-canvas', { epoch: history.epoch, width: history.width, height: history.height });
         } finally {
             history.isResetting = false;
         }
@@ -108,10 +109,10 @@ function createCanvasDay({ history, io, store, museum, persistent, backfill }) {
         }
 
         console.log(`Ending ${day}: rendering ${segments.length} segments`);
-        const png = renderToPng(segments);
+        const png = renderToPng(segments, width, height);
         const image = `${day}.png`;
         await store.saveImage(image, png);
-        pending.push({ key: `day-${day}`, day, dateGmt: endOfSydneyDay(day).toISOString(), image });
+        pending.push({ key: `day-${day}`, day, dateGmt: endOfSydneyDay(day).toISOString(), image, width, height });
         await save();
 
         backupToCloudinary(png, new Date())
@@ -182,7 +183,7 @@ function createCanvasDay({ history, io, store, museum, persistent, backfill }) {
         } else if (history.hasDrawings()) {
             // Nowhere lasting to keep it: at least back up the image, as before
             try {
-                await backupToCloudinary(renderToPng(history.getFullHistory()), new Date());
+                await backupToCloudinary(renderToPng(history.getFullHistory(), history.width, history.height), new Date());
                 console.log('No persistent storage: canvas image backed up to Cloudinary before shutdown');
             } catch (error) {
                 console.error('Backup before shutdown failed:', error.message);
