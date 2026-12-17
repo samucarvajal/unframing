@@ -22,10 +22,14 @@ const ctx = canvas.getContext('2d');
 let currentColor = '#1d1d1d';
 let canDraw = true;
 
-// Stroke style never changes, so set it once
-ctx.lineWidth = LINE_WIDTH;
-ctx.lineCap = 'round';
-ctx.lineJoin = 'round';
+// Stroke style never changes, so set it once (and again after a resize,
+// which resets it)
+function setStrokeStyle() {
+    ctx.lineWidth = LINE_WIDTH;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+}
+setStrokeStyle();
 
 // --- Rendering ------------------------------------------------------------
 
@@ -85,6 +89,25 @@ function replayHistory({ colours = [], segments = [] } = {}) {
 
 clearCanvas();
 
+/**
+ * Match the size of the server's canvas. Each day keeps the size it started
+ * with, so this only changes at midnight (or when the page first loads).
+ * Resizing wipes the canvas; callers redraw straight after.
+ */
+function setCanvasSize(width, height) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return;
+    if (canvas.width === width && canvas.height === height) return;
+    canvas.width = width;
+    canvas.height = height;
+    for (const el of [canvas, container]) {
+        el.style.width = `${width}px`;
+        el.style.height = `${height}px`;
+    }
+    setStrokeStyle();
+    clearCanvas();
+    setView(view.x, view.y);
+}
+
 // --- Consistency with the server ------------------------------------------
 // Every segment has a sequence number and every canvas lifetime (between
 // resets) has an epoch. We track where we are and check in with the server
@@ -103,6 +126,7 @@ function applyState(state) {
 
     if (state.epoch !== epoch || state.from === 0) {
         // New epoch or full state: replace everything
+        setCanvasSize(state.width, state.height);
         replayHistory(state);
         epoch = state.epoch;
         seq = state.seq;
@@ -160,9 +184,10 @@ socket.on('draw', (data) => {
     noteSequence(data);
 });
 
-socket.on('force-clear-canvas', ({ epoch: newEpoch } = {}) => {
+socket.on('force-clear-canvas', ({ epoch: newEpoch, width, height } = {}) => {
     endStroke();
     canDraw = false;
+    setCanvasSize(width, height); // a new day can start at a new size
     clearCanvas();
     if (typeof newEpoch === 'number') {
         epoch = newEpoch;

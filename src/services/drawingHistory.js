@@ -22,6 +22,10 @@
 // At 9 bytes a segment this is ~36 MB.
 const MAX_SEGMENTS = 4_000_000;
 
+const { CANVAS_WIDTH, CANVAS_HEIGHT, LEGACY_CANVAS_WIDTH, LEGACY_CANVAS_HEIGHT } = require('../config/canvas');
+// Largest canvas side we accept from a save; coordinates are Int16
+const MAX_SIDE = 16_000;
+
 const INITIAL_CAPACITY = 65_536;
 const SAVE_FORMAT_VERSION = 1;
 const DEFAULT_COLOUR = '#1d1d1d';
@@ -36,6 +40,10 @@ class DrawingHistory {
     constructor(day) {
         this.epoch = newEpoch();
         this.day = day;
+        // Each day keeps the size it started with, so a size change in the
+        // config only applies from the next midnight
+        this.width = CANVAS_WIDTH;
+        this.height = CANVAS_HEIGHT;
         this.isResetting = false;
 
         // colour string -> index, and index -> colour string.
@@ -106,11 +114,13 @@ class DrawingHistory {
         return this.length;
     }
 
-    /** Start a new epoch with an empty canvas for the given day. */
+    /** Start a new epoch with an empty canvas, at the configured size, for the given day. */
     clear(day = this.day) {
         this.allocate(INITIAL_CAPACITY);
         this.epoch = newEpoch();
         this.day = day;
+        this.width = CANVAS_WIDTH;
+        this.height = CANVAS_HEIGHT;
     }
 
     /**
@@ -123,6 +133,8 @@ class DrawingHistory {
             version: SAVE_FORMAT_VERSION,
             day: this.day,
             epoch: this.epoch,
+            width: this.width,
+            height: this.height,
             colours: this.indexToColour,
             length: this.length,
             x0: pack(this.x0),
@@ -143,6 +155,11 @@ class DrawingHistory {
         const length = Number(saved.length);
         if (!Number.isInteger(length) || length < 0 || length > MAX_SEGMENTS) throw new Error('bad segment count');
         if (typeof saved.day !== 'string' || !Array.isArray(saved.colours)) throw new Error('missing day or colours');
+        // Saves from before the size was recorded are the old wide canvas
+        const width = saved.width ?? LEGACY_CANVAS_WIDTH;
+        const height = saved.height ?? LEGACY_CANVAS_HEIGHT;
+        const validSide = (n) => Number.isInteger(n) && n > 0 && n <= MAX_SIDE;
+        if (!validSide(width) || !validSide(height)) throw new Error('bad canvas size');
 
         let capacity = INITIAL_CAPACITY;
         while (capacity < length) capacity = Math.min(MAX_SEGMENTS, capacity * 2);
@@ -170,6 +187,8 @@ class DrawingHistory {
         this.length = length;
         this.epoch = saved.epoch;
         this.day = saved.day;
+        this.width = width;
+        this.height = height;
     }
 
     expandSegment(i) {
@@ -203,6 +222,8 @@ class DrawingHistory {
         }
         return {
             epoch: this.epoch,
+            width: this.width,
+            height: this.height,
             from,
             seq: this.length,
             colours: this.indexToColour,

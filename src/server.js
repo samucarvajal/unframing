@@ -76,7 +76,7 @@ app.get('/og-image.jpg', (req, res) => {
     const stale = !preview ||
         (preview.key !== key && Date.now() - preview.renderedAt > PREVIEW_MAX_AGE_S * 1000);
     if (stale) {
-        preview = { key, jpeg: renderPreviewJpeg(drawingHistory.getFullHistory()), renderedAt: Date.now() };
+        preview = { key, jpeg: renderPreviewJpeg(drawingHistory.getFullHistory(), drawingHistory.width, drawingHistory.height), renderedAt: Date.now() };
     }
 
     // Unlike the page itself, this can be cached for a while

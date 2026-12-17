@@ -15,15 +15,15 @@ html, body {
     position: absolute;
     top: 0;
     left: 0;
-    width: 2880px;
-    height: 1800px;
+    width: 2400px;
+    height: 2400px;
     will-change: transform;
 }
 
 canvas {
     display: block;
-    width: 2880px;
-    height: 1800px;
+    width: 2400px;
+    height: 2400px;
     background: #efefef;
     /* We handle all touch gestures ourselves: one finger draws, two fingers pan */
     touch-action: none;

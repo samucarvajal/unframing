@@ -1,4 +1,4 @@
-const { CANVAS_WIDTH, CANVAS_HEIGHT } = require('../config/canvas');
+const { LEGACY_CANVAS_WIDTH, LEGACY_CANVAS_HEIGHT } = require('../config/canvas');
 const { TIME_ZONE } = require('../utils/sydneyTime');
 
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -12,7 +12,7 @@ const TITLE_PATTERN = /^Unframing (\d+)$/;
  *   Unframing 009                 (title; numbers count up from 001)
  *   Unknown artists (2026)
  *   Digital media
- *   2880 × 1800 px
+ *   2400 × 2400 px   (the size that canvas was drawn at)
  *
  * with the canvas as the featured image, filed in the category for its month
  * ("Dec 26"; the categories are created by hand in WordPress).
@@ -146,6 +146,9 @@ function createMuseum({ url, user, appPassword, fetchImpl = fetch }) {
 
         const category = await categoryId(categoryName(entry.day));
         const year = entry.day.slice(0, 4);
+        // Canvases queued before the size was recorded are the old wide ones
+        const width = entry.width ?? LEGACY_CANVAS_WIDTH;
+        const height = entry.height ?? LEGACY_CANVAS_HEIGHT;
         const { data } = await request('POST', '/posts', {
             json: {
                 title,
@@ -154,7 +157,7 @@ function createMuseum({ url, user, appPassword, fetchImpl = fetch }) {
                 date_gmt: wordpressDate(entry.dateGmt),
                 featured_media: entry.mediaId,
                 ...(category ? { categories: [category] } : {}),
-                content: `<!-- wp:paragraph -->\n<p>Unknown artists (${year})<br>Digital media<br>${CANVAS_WIDTH} × ${CANVAS_HEIGHT} px</p>\n<!-- /wp:paragraph -->`,
+                content: `<!-- wp:paragraph -->\n<p>Unknown artists (${year})<br>Digital media<br>${width} × ${height} px</p>\n<!-- /wp:paragraph -->`,
             },
         });
 
